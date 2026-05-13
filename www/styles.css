@@ -1,0 +1,81 @@
+/* ── Step navigation ─────────────────────────────────────────────────────── */
+.step-nav { padding: 0.25rem 0; }
+
+.step-item {
+  display: flex;
+  align-items: center;
+  padding: 0.6rem 0.9rem;
+  margin: 0.15rem 0;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: background 0.15s;
+  user-select: none;
+}
+
+.step-current { background: #2c7bb6; color: white !important; }
+.step-current .step-icon { color: white; }
+
+.step-done { background: #e8f5e9; color: #1b5e20 !important; cursor: default; }
+.step-done:hover { background: #e8f5e9; }
+.step-done .step-icon { color: #2e7d32; }
+
+.step-locked { color: #adb5bd !important; }
+.step-locked .step-icon { color: #ced4da; }
+
+.step-icon { margin-right: 0.55rem; font-size: 1rem; }
+
+.step-divider { border-top: 1px solid #dee2e6; margin: 0.6rem 0.5rem; }
+
+/* ── Validation cards ────────────────────────────────────────────────────── */
+.val-card {
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.val-ok   { background: #e8f5e9; border-left: 4px solid #2e7d32; }
+.val-warn { background: #fff3e0; border-left: 4px solid #e65100; }
+.val-miss { background: #fce4ec; border-left: 4px solid #c62828; }
+
+.val-icon { font-size: 1.6rem; }
+.val-ok   .val-icon { color: #2e7d32; }
+.val-warn .val-icon { color: #e65100; }
+.val-miss .val-icon { color: #c62828; }
+
+.val-title  { font-weight: 600; font-size: 0.9rem; margin-bottom: 0.1rem; }
+.val-detail { font-size: 0.78rem; color: #555; line-height: 1.3; }
+
+/* ── Section headers ─────────────────────────────────────────────────────── */
+.section-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #868e96;
+  padding: 0 0.9rem;
+  margin-top: 0.8rem;
+  margin-bottom: 0.1rem;
+}
+
+/* ── App header ──────────────────────────────────────────────────────────── */
+.navbar                         { background-color: #001f5b !important; }
+.navbar-brand                   { color: #ffffff !important; flex: 1; max-width: none !important; }
+.navbar-brand:hover,
+.navbar-brand:focus             { color: #e0e8ff !important; }
+.navbar-brand span,
+.navbar-brand *                 { color: inherit; }
+
+/* ── Misc ─────────────────────────────────────────────────────────────────── */
+.upload-hint { font-size: 0.78rem; color: #868e96; margin-top: 0.3rem; }
+.step-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 3rem 1rem;
+  color: #adb5bd;
+  text-align: center;
+}
+.step-placeholder .fa { font-size: 3rem; margin-bottom: 1rem; }
