@@ -1,3 +1,33 @@
+/* ── QC workflow accent — moss green ─────────────────────────────────────── */
+.bg-qc { background-color: #607B38 !important; }
+
+.btn-qc {
+  background-color: #607B38;
+  border-color:     #607B38;
+  color: #ffffff;
+}
+.btn-qc:hover, .btn-qc:focus, .btn-qc:active {
+  background-color: #4E6529;
+  border-color:     #4E6529;
+  color: #ffffff;
+}
+.btn-qc:disabled {
+  background-color: #607B38;
+  border-color:     #607B38;
+  color: #ffffff;
+  opacity: 0.65;
+}
+.btn-outline-qc {
+  color:            #607B38;
+  border-color:     #607B38;
+  background:       transparent;
+}
+.btn-outline-qc:hover, .btn-outline-qc:focus, .btn-outline-qc:active {
+  background-color: #607B38;
+  border-color:     #607B38;
+  color: #ffffff;
+}
+
 /* ── Step navigation ─────────────────────────────────────────────────────── */
 .step-nav { padding: 0.25rem 0; }
 
@@ -13,7 +43,7 @@
   user-select: none;
 }
 
-.step-current { background: #2c7bb6; color: white !important; }
+.step-current { background: #607B38; color: white !important; }
 .step-current .step-icon { color: white; }
 
 .step-done { background: #e8f5e9; color: #1b5e20 !important; cursor: default; }
@@ -79,3 +109,18 @@
   text-align: center;
 }
 .step-placeholder .fa { font-size: 3rem; margin-bottom: 1rem; }
+
+/* ── Sidebar toggle visibility ───────────────────────────────────────────── */
+/* Hide the collapse toggle until a workflow is active */
+body:not(.wf-active) .bslib-sidebar-layout .collapse-toggle,
+body:not(.wf-active) .bslib-sidebar-toggle { display: none !important; }
+
+/* ── Save Analysis — per-plot toggle switches ────────────────────────────── */
+.da-s3-toggle { cursor: pointer; width: 2.6em; height: 1.35em; }
+.da-s3-toggle:checked {
+  background-color: #198754 !important;   /* Bootstrap success green */
+  border-color:     #198754 !important;
+}
+.da-s3-toggle:focus {
+  box-shadow: 0 0 0 0.25rem rgba(25, 135, 84, 0.25) !important;
+}
