@@ -2578,6 +2578,7 @@ server <- function(input, output, session) {
     nda_filter_ids       = character(0),
     nda_filter_next      = 1L,
     nda_s1_res           = NULL,
+    nda_import_parsed    = NULL,
     nda_s1_exp_pca       = FALSE,
     nda_s1_exp_vol       = FALSE,
     nda_s3_res           = NULL,
@@ -8427,6 +8428,30 @@ server <- function(input, output, session) {
           else NULL
         ),
         tags$div(style = "position: relative; z-index: 1;",
+          tags$div(class = "border rounded p-2 mb-3",
+            tags$h6(tagList(icon("file-lines"), " Import from TSV"),
+                    class = "fw-semibold mb-1"),
+            tags$p(class = "text-muted small mb-1",
+                   "Tab-separated file. Columns: ",
+                   tags$code("name"), "  ",
+                   tags$code("attribute"), "  ", tags$code("class1"), "  ",
+                   tags$code("class2"), "  ",
+                   tags$code("filters"), " (optional)."),
+            tags$p(class = "text-muted small mb-1",
+                   "Filters — categorical: ",
+                   tags$code("COL:v1,v2,v3"),
+                   "  numeric: ",
+                   tags$code("COL:[min,max]"),
+                   "  multiple filters: separated by ", tags$code(";")),
+            tags$p(class = "text-muted small mb-2",
+                   "TSV recommended — allows commas inside filter values. ",
+                   "CSV also accepted but commas in filter values must be avoided."),
+            fileInput("nda_import_file", NULL,
+                      accept = c(".tsv", ".txt", ".tab", ".csv"),
+                      placeholder = "No file selected",
+                      buttonLabel = list(icon("table"), " Browse")),
+            uiOutput("nda_import_result_ui")
+          ),
           tags$h6("Defined Contrasts", class = "fw-semibold mb-2"),
           tags$p(class = "text-muted small mb-2",
                  "Each contrast defines two groups to compare in Section 1."),
@@ -8594,6 +8619,84 @@ server <- function(input, output, session) {
 
   observeEvent(input$nda_rm_contrast, {
     rv$nda_contrasts[[input$nda_rm_contrast]] <- NULL
+  })
+
+  # ── Contrast TSV import ───────────────────────────────────────────────────────
+
+  observeEvent(input$nda_import_file, {
+    req(input$nda_import_file, rv$current_workflow == "nda")
+    rv$nda_import_parsed <- NULL
+    withProgress(message = "Parsing contrast file…", {
+      tryCatch({
+        path <- input$nda_import_file$datapath
+        df   <- NULL
+        for (sep_try in c("\t", ",", ";")) {
+          candidate <- tryCatch(
+            read.table(path, sep = sep_try, header = TRUE,
+                       stringsAsFactors = FALSE, check.names = FALSE,
+                       quote = '"', fill = TRUE, comment.char = ""),
+            error   = function(e) NULL,
+            warning = function(w) suppressWarnings(
+              read.table(path, sep = sep_try, header = TRUE,
+                         stringsAsFactors = FALSE, check.names = FALSE,
+                         quote = '"', fill = TRUE, comment.char = "")))
+          if (!is.null(candidate) && ncol(candidate) >= 4) { df <- candidate; break }
+        }
+        if (is.null(df)) {
+          candidate <- tryCatch(
+            read.table(path, sep = "", header = TRUE,
+                       stringsAsFactors = FALSE, check.names = FALSE,
+                       quote = '"', fill = TRUE, comment.char = ""),
+            error   = function(e) NULL,
+            warning = function(w) suppressWarnings(
+              read.table(path, sep = "", header = TRUE,
+                         stringsAsFactors = FALSE, check.names = FALSE,
+                         quote = '"', fill = TRUE, comment.char = "")))
+          if (!is.null(candidate) && ncol(candidate) >= 4) df <- candidate
+        }
+        if (is.null(df))
+          stop("Could not parse file — expected ≥ 4 columns (tried tab, comma, semicolon, whitespace).")
+        rv$nda_import_parsed <- parse_contrast_csv(df, rv$nda_sm)
+      }, error = function(e) {
+        rv$nda_import_parsed <- list(contrasts = list(), errors = conditionMessage(e))
+      })
+    })
+  })
+
+  output$nda_import_result_ui <- renderUI({
+    req(rv$current_workflow == "nda")
+    p <- rv$nda_import_parsed
+    if (is.null(p)) return(NULL)
+    n_ok  <- length(p$contrasts)
+    n_err <- length(p$errors)
+    tagList(
+      if (n_err > 0)
+        div(class = "alert alert-warning small py-1 mb-1",
+            tags$ul(class = "mb-0 ps-3", lapply(p$errors, tags$li))),
+      if (n_ok > 0)
+        tagList(
+          tags$p(class = "small text-success mb-1",
+                 sprintf("%d contrast(s) ready to import.", n_ok)),
+          tags$ul(class = "small mb-2 ps-3",
+                  lapply(names(p$contrasts), function(nm) {
+                    ct <- p$contrasts[[nm]]
+                    tags$li(sprintf("%s: %s (n=%d) vs %s (n=%d)",
+                                    nm, ct$class1, ct$n_class1, ct$class2, ct$n_class2))
+                  })),
+          actionButton("nda_import_add",
+                       list(icon("file-import"), sprintf(" Add %d contrast(s)", n_ok)),
+                       class = "btn-sm btn-success")
+        )
+      else if (n_err == 0)
+        tags$p(class = "text-muted small", "No valid contrasts found in file.")
+    )
+  })
+
+  observeEvent(input$nda_import_add, {
+    req(!is.null(rv$nda_import_parsed), length(rv$nda_import_parsed$contrasts) > 0)
+    for (nm in names(rv$nda_import_parsed$contrasts))
+      rv$nda_contrasts[[nm]] <- rv$nda_import_parsed$contrasts[[nm]]
+    rv$nda_import_parsed <- NULL
   })
 
   observeEvent(input$nda_save_contrasts, {
