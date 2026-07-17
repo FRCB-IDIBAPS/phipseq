@@ -3378,6 +3378,7 @@ server <- function(input, output, session) {
     pm_cols <- if (!is.null(pm)) names(pm) else character(0)
     ct_names <- names(rv$nda_contrasts)
     sp_def   <- detect_col_name(pm_cols, c("Species","Organism","species","organism"))
+    ct_sel   <- isolate(input$nda_s1_contrast) %||% ct_names[1]
 
     card(fill = FALSE,
       card_header(tags$span(icon("chart-column"), " Section 1: edgeR Results"),
@@ -3388,7 +3389,7 @@ server <- function(input, output, session) {
         tags$div(style = "position: relative; z-index: 10;",
           layout_columns(col_widths = c(4, 2, 2, 2, 2),
             selectInput("nda_s1_contrast", "Contrast",
-                        choices = ct_names, selected = ct_names[1]),
+                        choices = ct_names, selected = ct_sel),
             numericInput("nda_s1_fpval",  "Wilcoxon p cutoff",
                          value = 0.05, min = 0.001, max = 0.5, step = 0.005),
             numericInput("nda_s1_fdelta", "logFC cutoff",
@@ -3402,9 +3403,11 @@ server <- function(input, output, session) {
           .cfg_sec("PCA / Boxplot configuration",
             layout_columns(col_widths = c(4, 4, 4),
               selectInput("nda_s1_shape_col", "PCA shape attribute",
-                          choices = sm_cols, selected = sm_cols[1]),
+                          choices = sm_cols,
+                          selected = isolate(input$nda_s1_shape_col) %||% sm_cols[1]),
               selectInput("nda_s1_color_col", "PCA color attribute",
-                          choices = sm_cols, selected = sm_cols[1]),
+                          choices = sm_cols,
+                          selected = isolate(input$nda_s1_color_col) %||% sm_cols[1]),
               tags$div()
             )
           ),
@@ -3412,10 +3415,10 @@ server <- function(input, output, session) {
             layout_columns(col_widths = c(4, 4, 4),
               selectInput("nda_s1_beer_annot_col", "Barplot annotation column",
                           choices = c("(none)" = "", pm_cols),
-                          selected = sp_def %||% ""),
+                          selected = isolate(input$nda_s1_beer_annot_col) %||% sp_def %||% ""),
               selectizeInput("nda_s1_top10_attr", "Top-10 table attributes (max 2)",
                              choices = c("(feature ID only)" = "", pm_cols),
-                             selected = sp_def %||% "",
+                             selected = isolate(input$nda_s1_top10_attr) %||% sp_def %||% "",
                              multiple = TRUE, options = list(maxItems = 2L)),
               tags$div()
             )
@@ -3424,7 +3427,7 @@ server <- function(input, output, session) {
             layout_columns(col_widths = c(3, 3, 3, 3),
               selectInput("nda_s1_annot_col", "Peptide color label",
                           choices = c("(none)" = "", pm_cols),
-                          selected = sp_def %||% ""),
+                          selected = isolate(input$nda_s1_annot_col) %||% sp_def %||% ""),
               numericInput("nda_s1_sr_z_thres", "Reactivity threshold (z >)",
                            value = 3, min = 0, max = 20, step = 0.5),
               numericInput("nda_s1_sr_top_pct", "Color top % by diagonal deviation",
@@ -8879,9 +8882,7 @@ server <- function(input, output, session) {
         .draw_beer_volcano_section(
           lfc_mat, rv$nda_sm, res,
           pept_meta = rv$nda_pept_m,
-          annot_col = input$nda_s1_beer_annot_col %||% "",
-          fpval     = res$fpval  %||% 0.05,
-          fdelta    = res$fdelta %||% 1
+          annot_col = input$nda_s1_beer_annot_col %||% ""
         )
       else
         print(.make_volcano_gg(res))
@@ -8929,9 +8930,7 @@ server <- function(input, output, session) {
         .draw_beer_volcano_section(
           lfc_mat, isolate(rv$nda_sm), res,
           pept_meta = isolate(rv$nda_pept_m),
-          annot_col = isolate(input$nda_s1_beer_annot_col) %||% "",
-          fpval     = res$fpval  %||% 0.05,
-          fdelta    = res$fdelta %||% 1
+          annot_col = isolate(input$nda_s1_beer_annot_col) %||% ""
         )
       else
         print(.make_volcano_gg(res))
