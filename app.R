@@ -2561,7 +2561,28 @@ server <- function(input, output, session) {
     da_s4_expanded       = FALSE,
     da_s5_res            = NULL,
     da_s5_interval_ids   = character(0),
-    da_s5_interval_next_id = 1L
+    da_s5_interval_next_id = 1L,
+    # ── NDA (Result Analysis) workflow ──────────────────────────────────────────
+    nda_s0_done          = FALSE,
+    nda_s1_done          = FALSE,
+    nda_loaded           = FALSE,
+    nda_load_error       = NULL,
+    nda_sm               = NULL,
+    nda_pept_m           = NULL,
+    nda_zscore           = NULL,
+    nda_logfc            = NULL,
+    nda_logpval          = NULL,
+    nda_edger_hits       = NULL,
+    nda_beer_hits        = NULL,
+    nda_contrasts        = list(),
+    nda_filter_ids       = character(0),
+    nda_filter_next      = 1L,
+    nda_s1_res           = NULL,
+    nda_s1_exp_pca       = FALSE,
+    nda_s1_exp_vol       = FALSE,
+    nda_s3_res           = NULL,
+    nda_s3_interval_ids  = character(0),
+    nda_s3_interval_next = 1L
   )
 
   # ── Navigation ──────────────────────────────────────────────────────────────
@@ -2655,6 +2676,11 @@ server <- function(input, output, session) {
       tags$div(class = "section-label", "Data Analysis"),
       uiOutput("da_nav_ui")
     ))
+    if (wf == "nda") return(tagList(
+      .back_to_landing_item,
+      tags$div(class = "section-label", "Result Analysis"),
+      uiOutput("nda_nav_ui")
+    ))
   })
 
   observe({
@@ -2671,6 +2697,9 @@ server <- function(input, output, session) {
   })
   observeEvent(input$select_da, {
     rv$current_workflow <- "da"
+  })
+  observeEvent(input$select_nda, {
+    rv$current_workflow <- "nda"
   })
   observeEvent(input$init_da, {
     req(rv$step3_done, rv$current_workflow == "qc")
@@ -3277,6 +3306,7 @@ server <- function(input, output, session) {
     wf <- rv$current_workflow
     if (wf == "none") return(landing_ui())
     if (wf == "da")   return(da_router())
+    if (wf == "nda")  return(nda_router())
     # QC scroll cascade — each section appears once the previous is done
     tagList(
       tags$div(id = "qc-step0", step0_ui()),
@@ -3294,6 +3324,226 @@ server <- function(input, output, session) {
         tags$div(id = "qc-step4", step6_ui()))
     )
   })
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # NDA WORKFLOW — UI FUNCTIONS
+  # ════════════════════════════════════════════════════════════════════════════
+
+  nda_router <- function() {
+    tagList(
+      tags$div(id = "nda-s0", nda_s0_card()),
+      if (isTRUE(rv$nda_s0_done)) tagList(
+        tags$div(class = "mt-4"),
+        tags$div(id = "nda-s1", nda_s1_card())),
+      if (isTRUE(rv$nda_s1_done)) tagList(
+        tags$div(class = "mt-4"),
+        tags$div(id = "nda-s2", nda_s2_card()),
+        tags$div(class = "mt-4"),
+        tags$div(id = "nda-s3", nda_s3_card()))
+    )
+  }
+
+  nda_s0_card <- function() {
+    card(fill = FALSE,
+      card_header(tags$span(icon("upload"), " Section 0: Load Results & Define Contrasts"),
+                  class = "bg-primary text-white"),
+      card_body(
+        tags$div(style = "position: relative; z-index: 10;",
+          layout_columns(col_widths = c(5, 7),
+            .panel_div(
+              tags$h6("Post-QC RDS", class = "fw-semibold mb-2"),
+              fileInput("nda_rds_file", NULL, accept = c(".rds", ".RDS"),
+                        placeholder = "No file selected",
+                        buttonLabel = list(icon("folder-open"), " Browse")),
+              tags$p(class = "upload-hint",
+                     "SummarizedExperiment with assays: zscore, edgeR_logfc, edgeR_logpval,",
+                     " edgeR_hits, beer_hits.")
+            ),
+            .panel_div(
+              tags$h6("Loaded", class = "fw-semibold mb-2"),
+              uiOutput("nda_load_status_ui")
+            )
+          )
+        ),
+        uiOutput("nda_contrast_section_ui")
+      )
+    )
+  }
+
+  nda_s1_card <- function() {
+    sm     <- rv$nda_sm
+    pm     <- rv$nda_pept_m
+    sm_cols <- if (!is.null(sm)) names(sm) else character(0)
+    pm_cols <- if (!is.null(pm)) names(pm) else character(0)
+    ct_names <- names(rv$nda_contrasts)
+    sp_def   <- detect_col_name(pm_cols, c("Species","Organism","species","organism"))
+
+    card(fill = FALSE,
+      card_header(tags$span(icon("chart-column"), " Section 1: edgeR Results"),
+                  class = "bg-primary text-white"),
+      card_body(
+        uiOutput("nda_s1_mask_info_ui"),
+        tags$hr(class = "my-2"),
+        tags$div(style = "position: relative; z-index: 10;",
+          layout_columns(col_widths = c(4, 2, 2, 2, 2),
+            selectInput("nda_s1_contrast", "Contrast",
+                        choices = ct_names, selected = ct_names[1]),
+            numericInput("nda_s1_fpval",  "Wilcoxon p cutoff",
+                         value = 0.05, min = 0.001, max = 0.5, step = 0.005),
+            numericInput("nda_s1_fdelta", "logFC cutoff",
+                         value = 1, min = 0, max = 3, step = 0.05),
+            numericInput("nda_s1_n_pca",  "Top N peptides (PCA)",
+                         value = 1000L, min = 50L, max = 5000L, step = 50L),
+            div(class = "d-flex align-items-end pb-1",
+                actionButton("nda_s1_run", list(icon("play"), " Run"),
+                             class = "btn-primary w-100"))
+          ),
+          .cfg_sec("PCA / Boxplot configuration",
+            layout_columns(col_widths = c(4, 4, 4),
+              selectInput("nda_s1_shape_col", "PCA shape attribute",
+                          choices = sm_cols, selected = sm_cols[1]),
+              selectInput("nda_s1_color_col", "PCA color attribute",
+                          choices = sm_cols, selected = sm_cols[1]),
+              tags$div()
+            )
+          ),
+          .cfg_sec("Volcano / Barplot configuration",
+            layout_columns(col_widths = c(4, 4, 4),
+              selectInput("nda_s1_beer_annot_col", "Barplot annotation column",
+                          choices = c("(none)" = "", pm_cols),
+                          selected = sp_def %||% ""),
+              selectizeInput("nda_s1_top10_attr", "Top-10 table attributes (max 2)",
+                             choices = c("(feature ID only)" = "", pm_cols),
+                             selected = sp_def %||% "",
+                             multiple = TRUE, options = list(maxItems = 2L)),
+              tags$div()
+            )
+          ),
+          .cfg_sec("Reactivity configuration",
+            layout_columns(col_widths = c(3, 3, 3, 3),
+              selectInput("nda_s1_annot_col", "Peptide color label",
+                          choices = c("(none)" = "", pm_cols),
+                          selected = sp_def %||% ""),
+              numericInput("nda_s1_sr_z_thres", "Reactivity threshold (z >)",
+                           value = 3, min = 0, max = 20, step = 0.5),
+              numericInput("nda_s1_sr_top_pct", "Color top % by diagonal deviation",
+                           value = 5, min = 1, max = 100, step = 1),
+              numericInput("nda_s1_sr_max_cats", "Max categories in legend",
+                           value = 20, min = 1, max = 50, step = 1)
+            )
+          )
+        ),
+        tags$div(style = "position: relative; z-index: 1;",
+          uiOutput("nda_s1_results_ui")
+        )
+      )
+    )
+  }
+
+  nda_s2_card <- function() {
+    card(fill = FALSE,
+      card_header(tags$span(icon("flask-vial"), " Section 2: MCMC Results — Coming soon"),
+                  class = "bg-primary text-white"),
+      card_body(
+        tags$div(class = "step-placeholder",
+          icon("hammer", class = "fa"),
+          tags$h5("Under construction"),
+          tags$p("MCMC / BEER result visualisation will be added here."))
+      )
+    )
+  }
+
+  nda_s3_card <- function() {
+    pm_cols <- if (!is.null(rv$nda_pept_m)) names(rv$nda_pept_m) else character(0)
+    sm_cols <- if (!is.null(rv$nda_sm)) names(rv$nda_sm) else character(0)
+    has_beer <- !is.null(rv$nda_beer_hits)
+
+    card(fill = FALSE,
+      card_header(tags$span(icon("chart-line"), " Section 3: Time-series Analysis"),
+                  class = "bg-primary text-white"),
+      card_body(
+        .cfg_sec("Hits mask for peptide filtering",
+          radioButtons("nda_s3_mask", NULL,
+                       choices = if (has_beer)
+                         c("edgeR hits" = "edger", "BEER hits" = "beer")
+                       else
+                         c("edgeR hits" = "edger"),
+                       selected = "edger", inline = TRUE),
+          tags$p(class = "text-muted small mb-0",
+                 "Only peptides with at least one hit under the selected mask are used.")
+        ),
+        .cfg_sec("Peptide subsetting",
+          layout_columns(col_widths = c(4, 5, 3),
+            selectInput("nda_s3_pept_attr", "Peptide attribute", choices = pm_cols),
+            textInput("nda_s3_pattern", "Category pattern (regex)",
+                      placeholder = "e.g. herpesvirus"),
+            div(class = "d-flex align-items-end pb-1",
+                actionButton("nda_s3_run", tagList(icon("play"), " Run"),
+                             class = "btn-primary w-100"))
+          ),
+          uiOutput("nda_s3_pept_matches_ui")
+        ),
+        .cfg_sec("Sample subsetting",
+          layout_columns(col_widths = c(4, 8),
+            selectInput("nda_s3_samp_attr", "Sample attribute (filter by)",
+                        choices = c("(none)" = "", sm_cols)),
+            uiOutput("nda_s3_sample_filter_ui")
+          ),
+          layout_columns(col_widths = c(4, 8),
+            selectInput("nda_s3_ptid_col", "Patient ID (PTID) column",
+                        choices = c("(one point per sample)" = "", sm_cols)),
+            tags$p(class = "text-muted small mb-0 mt-2",
+                   "Samples sharing the same PTID within a timepoint are averaged into one point.")
+          )
+        ),
+        .cfg_sec("Time-series variable",
+          layout_columns(col_widths = c(4, 8),
+            selectInput("nda_s3_time_attr", "Attribute to define timepoints",
+                        choices = sm_cols),
+            uiOutput("nda_s3_timepoint_ui")
+          )
+        ),
+        .cfg_sec("Plots 2 & 3 — Aggregation method",
+          radioButtons("nda_s3_agg_method", NULL,
+                       choices = c("Mean" = "mean", "Sum" = "sum",
+                                   "Stouffer (sum/√n)" = "stouffer"),
+                       selected = "mean", inline = TRUE)
+        ),
+        .cfg_sec("Plot 3 — Per-subcategory aggregation (optional)",
+          layout_columns(col_widths = c(4, 8),
+            tags$div(
+              checkboxInput("nda_s3_cat_agg_enabled",
+                            "Aggregate by peptide subcategory", FALSE),
+              conditionalPanel("input.nda_s3_cat_agg_enabled",
+                selectInput("nda_s3_cat_agg_col",
+                            "Peptide attribute for subcategories",
+                            choices = pm_cols)
+              )
+            ),
+            conditionalPanel("input.nda_s3_cat_agg_enabled",
+              uiOutput("nda_s3_cat_avail_ui")
+            )
+          ),
+          conditionalPanel("input.nda_s3_cat_agg_enabled",
+            layout_columns(col_widths = c(5, 7),
+              tags$div(
+                textInput("nda_s3_cat_label_regex",
+                          "Label extraction regex",
+                          placeholder = "e.g. strain [^)]+"),
+                textInput("nda_s3_cat_label_regex2",
+                          "Fallback regex (if no primary match)",
+                          placeholder = "e.g. \\(HHV-[^)]+\\)")
+              ),
+              uiOutput("nda_s3_cat_label_preview_ui")
+            )
+          )
+        ),
+        tags$div(style = "position: relative; z-index: 1;",
+          uiOutput("nda_s3_results_ui")
+        )
+      )
+    )
+  }
 
   # ════════════════════════════════════════════════════════════════════════════
   # LANDING PAGE — WORKFLOW SELECTION
@@ -3324,9 +3574,9 @@ server <- function(input, output, session) {
                "Select a workflow to begin. ",
                "You can switch workflows at any time using the sidebar.")
       ),
-      div(style = "width: 100%; max-width: 860px;",
+      div(style = "width: 100%; max-width: 1100px;",
         layout_columns(
-          col_widths = c(6, 6),
+          col_widths = c(4, 4, 4),
           wf_card("select_qc",   "vials",     "Quality Control",
                   "bg-qc text-white fw-semibold", "btn-qc px-4",
                   paste("Full QC pipeline: load raw PhIPData, define sample types,",
@@ -3336,7 +3586,12 @@ server <- function(input, output, session) {
                   "bg-success text-white fw-semibold", "btn-success px-4",
                   paste("Resume from a previously exported QC RDS.",
                         "Define contrasts, visualize enrichment patterns, run targeted",
-                        "analyses, and export results."))
+                        "analyses, and export results.")),
+          wf_card("select_nda",  "magnifying-glass-chart", "Result Analysis",
+                  "bg-primary text-white fw-semibold", "btn-primary px-4",
+                  paste("Load a post-QC SummarizedExperiment with edgeR and BEER results.",
+                        "Visualize edgeR hits, BEER MCMC results, and run time-series",
+                        "analyses with mask selection."))
         )
       )
     )
@@ -8039,6 +8294,1112 @@ server <- function(input, output, session) {
       } else {
         full <- cowplot::plot_grid(p1, p2, ncol = 2L,
                                    labels = c("A", "B"), label_size = 11)
+        ggsave(file, full, width = 14, height = 6, dpi = 180)
+      }
+    }
+  )
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # NDA WORKFLOW — SERVER
+  # ════════════════════════════════════════════════════════════════════════════
+
+  # ── Sidebar nav ──────────────────────────────────────────────────────────────
+  output$nda_nav_ui <- renderUI({
+    steps <- list(
+      list("nda-s0", 0L, "Load & Contrasts", TRUE,              isTRUE(rv$nda_s0_done)),
+      list("nda-s1", 1L, "edgeR Results",    isTRUE(rv$nda_s0_done), isTRUE(rv$nda_s1_done)),
+      list("nda-s2", 2L, "MCMC (placeholder)", isTRUE(rv$nda_s1_done), FALSE),
+      list("nda-s3", 3L, "Time-series",      isTRUE(rv$nda_s1_done), FALSE)
+    )
+    tags$div(class = "step-nav", Filter(Negate(is.null), lapply(steps, function(s) {
+      sec_id <- s[[1]]; num <- s[[2]]; lbl <- s[[3]]
+      visible <- s[[4]]; done <- s[[5]]
+      if (!visible) return(NULL)
+      state <- if (done) "done" else "current"
+      onclick_js <- sprintf(
+        "document.getElementById('%s').scrollIntoView({behavior:'smooth',block:'start'})", sec_id)
+      tags$div(onclick = onclick_js, style = "cursor:pointer;",
+               step_nav_item(num, lbl, state))
+    })))
+  })
+
+  # ── Section 0: Load RDS ──────────────────────────────────────────────────────
+
+  observeEvent(input$nda_rds_file, {
+    req(input$nda_rds_file)
+    rv$nda_loaded     <- FALSE
+    rv$nda_load_error <- NULL
+    withProgress(message = "Loading Result RDS…", {
+      tryCatch({
+        obj <- readRDS(input$nda_rds_file$datapath)
+        if (!is(obj, "SummarizedExperiment"))
+          stop("Expected a SummarizedExperiment. Got: ", class(obj)[1])
+        if (!"zscore" %in% assayNames(obj))
+          stop("Missing 'zscore' assay.")
+        if (!"edgeR_hits" %in% assayNames(obj))
+          stop("Missing 'edgeR_hits' assay — is this a post-BEER result RDS?")
+
+        rv$nda_zscore     <- as.matrix(assay(obj, "zscore"))
+        rv$nda_logfc      <- if ("edgeR_logfc"   %in% assayNames(obj)) as.matrix(assay(obj, "edgeR_logfc"))   else NULL
+        rv$nda_logpval    <- if ("edgeR_logpval" %in% assayNames(obj)) as.matrix(assay(obj, "edgeR_logpval")) else NULL
+        rv$nda_edger_hits <- if ("edgeR_hits"    %in% assayNames(obj)) as.matrix(assay(obj, "edgeR_hits"))    else NULL
+        rv$nda_beer_hits  <- if ("beer_hits"     %in% assayNames(obj)) as.matrix(assay(obj, "beer_hits"))     else NULL
+
+        sm <- as.data.frame(colData(obj))
+        pm <- tryCatch(as.data.frame(rowData(obj)), error = function(e) NULL)
+        if (!is.null(pm) && nrow(pm) == 0) pm <- NULL
+
+        rv$nda_sm     <- sm
+        rv$nda_pept_m <- pm
+        rv$nda_loaded <- TRUE
+      }, error = function(e) {
+        rv$nda_load_error <- conditionMessage(e)
+      })
+    })
+  })
+
+  output$nda_load_status_ui <- renderUI({
+    err <- rv$nda_load_error
+    if (!is.null(err))
+      return(div(class = "alert alert-danger small py-2",
+                 icon("triangle-exclamation"), " ", err))
+    if (!isTRUE(rv$nda_loaded))
+      return(tags$p(class = "text-muted small mb-0",
+                    "Browse and select a .rds file to load."))
+    zs   <- rv$nda_zscore
+    eh   <- rv$nda_edger_hits
+    bh   <- rv$nda_beer_hits
+    n_eh <- if (!is.null(eh)) sum(rowSums(eh) > 0) else 0L
+    n_bh <- if (!is.null(bh)) sum(rowSums(bh) > 0) else 0L
+    tagList(
+      val_card("ok", "RDS loaded",
+               sprintf("%s peptides × %s samples",
+                       format(nrow(zs), big.mark = ","), ncol(zs))),
+      tags$div(class = "mt-2",
+        val_card(if (n_eh > 0) "ok" else "warn", "edgeR hits",
+                 sprintf("%s peptides with ≥ 1 trusted hit",
+                         format(n_eh, big.mark = ",")))
+      ),
+      if (!is.null(bh))
+        tags$div(class = "mt-2",
+          val_card("ok", "BEER hits",
+                   sprintf("%s peptides with ≥ 1 trusted hit",
+                           format(n_bh, big.mark = ",")))
+        )
+    )
+  })
+
+  output$nda_contrast_section_ui <- renderUI({
+    if (!isTRUE(rv$nda_loaded)) return(NULL)
+    sm      <- rv$nda_sm; req(!is.null(sm))
+    sm_cols <- names(sm)
+    def_attr <- sm_cols[1]
+    tagList(
+      tags$hr(class = "my-3"),
+      tags$h6("Define Contrasts", class = "fw-semibold mb-2"),
+      layout_columns(col_widths = c(5, 7),
+        tags$div(style = "position: relative; z-index: 10;",
+          tags$h6("Contrast definition", class = "fw-semibold mb-2"),
+          selectInput("nda_attr_col", "Attribute column",
+                      choices = sm_cols, selected = def_attr),
+          uiOutput("nda_class_selectors"),
+          tags$hr(class = "my-2"),
+          tags$h6("Additional Filters", class = "fw-semibold mb-1"),
+          tags$p(class = "text-muted small mb-2",
+                 "Restrict the sample pool before splitting by class."),
+          uiOutput("nda_filter_rows_ui"),
+          actionButton("nda_add_filter", list(icon("plus"), " Add filter"),
+                       class = "btn-sm btn-outline-secondary mt-1"),
+          tags$hr(class = "my-2"),
+          uiOutput("nda_preview_ui"),
+          uiOutput("nda_contrast_name_ui"),
+          div(class = "d-flex justify-content-end mt-2",
+              uiOutput("nda_add_contrast_btn")),
+          if (isTRUE(rv$nda_s0_done))
+            tags$div(class = "mt-2",
+              div(class = "alert alert-success small py-2",
+                  icon("circle-check"), " Contrasts saved — scroll down to continue."))
+          else if (length(rv$nda_contrasts) > 0)
+            div(class = "d-flex justify-content-end mt-2",
+                actionButton("nda_save_contrasts",
+                             list(icon("floppy-disk"), " Save & Continue"),
+                             class = "btn-primary"))
+          else NULL
+        ),
+        tags$div(style = "position: relative; z-index: 1;",
+          tags$h6("Defined Contrasts", class = "fw-semibold mb-2"),
+          tags$p(class = "text-muted small mb-2",
+                 "Each contrast defines two groups to compare in Section 1."),
+          uiOutput("nda_contrast_list_ui")
+        )
+      )
+    )
+  })
+
+  output$nda_class_selectors <- renderUI({
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    meta <- rv$nda_sm; req(!is.null(meta))
+    attr <- input$nda_attr_col; req(!is.null(attr), attr %in% names(meta))
+    vals <- sort(unique(as.character(meta[[attr]])))
+    c1   <- if (!is.null(input$nda_class1) && input$nda_class1 %in% vals) input$nda_class1 else vals[1]
+    c2   <- if (!is.null(input$nda_class2) && input$nda_class2 %in% vals) input$nda_class2 else vals[min(2L, length(vals))]
+    layout_columns(col_widths = c(6, 6),
+      selectInput("nda_class1", "Class 1", choices = vals, selected = c1),
+      selectInput("nda_class2", "Class 2", choices = vals, selected = c2)
+    )
+  })
+
+  output$nda_filter_rows_ui <- renderUI({
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    ids  <- rv$nda_filter_ids
+    meta <- rv$nda_sm
+    if (length(ids) == 0)
+      return(tags$p(class = "text-muted small mb-1", "No extra filters."))
+    tagList(lapply(ids, function(fid) {
+      col_id  <- paste0("nda_f_col_",  fid)
+      vals_id <- paste0("nda_f_vals_", fid)
+      min_id  <- paste0("nda_f_min_",  fid)
+      max_id  <- paste0("nda_f_max_",  fid)
+      sel_col <- input[[col_id]] %||% names(meta)[1]
+      if (!sel_col %in% names(meta)) sel_col <- names(meta)[1]
+      cd      <- meta[[sel_col]]
+      is_num  <- is.numeric(cd)
+      val_ui  <- if (is_num) {
+        mn <- min(cd, na.rm = TRUE); mx <- max(cd, na.rm = TRUE)
+        layout_columns(col_widths = c(6, 6),
+          numericInput(min_id, "Min", value = input[[min_id]] %||% mn, step = 1),
+          numericInput(max_id, "Max", value = input[[max_id]] %||% mx, step = 1))
+      } else {
+        uv  <- sort(unique(as.character(cd)))
+        cur <- input[[vals_id]]
+        cur <- if (!is.null(cur)) cur[cur %in% uv] else NULL
+        selectizeInput(vals_id, "Values (include)", choices = uv, selected = cur,
+                       multiple = TRUE, options = list(placeholder = "all values included…"))
+      }
+      tags$div(class = "border rounded p-2 mb-2",
+        tags$div(class = "d-flex justify-content-between align-items-center mb-1",
+          tags$small(class = "fw-semibold text-muted", sprintf("Filter %s", fid)),
+          tags$button(class = "btn btn-sm btn-outline-danger py-0 px-1 lh-1",
+            onclick = sprintf(
+              "Shiny.setInputValue('nda_rm_filter_id','%s',{priority:'event'})", fid),
+            icon("xmark"))
+        ),
+        selectInput(col_id, NULL, choices = names(meta), selected = sel_col),
+        val_ui
+      )
+    }))
+  })
+
+  observeEvent(input$nda_add_filter, {
+    req(rv$current_workflow == "nda")
+    id                 <- as.character(rv$nda_filter_next)
+    rv$nda_filter_ids  <- c(rv$nda_filter_ids, id)
+    rv$nda_filter_next <- rv$nda_filter_next + 1L
+  })
+
+  observeEvent(input$nda_rm_filter_id, {
+    rv$nda_filter_ids <- setdiff(rv$nda_filter_ids, input$nda_rm_filter_id)
+  })
+
+  nda_read_filters <- function() {
+    meta <- rv$nda_sm
+    Filter(Negate(is.null), lapply(rv$nda_filter_ids, function(fid) {
+      col <- input[[paste0("nda_f_col_", fid)]]
+      if (is.null(col) || !col %in% names(meta)) return(NULL)
+      cd <- meta[[col]]
+      if (is.numeric(cd)) {
+        mn <- input[[paste0("nda_f_min_", fid)]]; mx <- input[[paste0("nda_f_max_", fid)]]
+        if (!is.null(mn) && !is.null(mx)) list(col = col, type = "numeric", min = mn, max = mx)
+        else NULL
+      } else {
+        vals <- input[[paste0("nda_f_vals_", fid)]]
+        if (!is.null(vals) && length(vals) > 0) list(col = col, type = "categorical", vals = vals)
+        else NULL
+      }
+    }))
+  }
+
+  output$nda_preview_ui <- renderUI({
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    meta <- rv$nda_sm; attr <- input$nda_attr_col
+    c1 <- input$nda_class1; c2 <- input$nda_class2
+    req(!is.null(meta), !is.null(attr), attr %in% names(meta), !is.null(c1), !is.null(c2))
+    df   <- apply_stored_filters(meta, nda_read_filters())
+    vals <- as.character(df[[attr]])
+    n1   <- sum(vals == c1, na.rm = TRUE); n2 <- sum(vals == c2, na.rm = TRUE)
+    st   <- if (n1 >= 2 && n2 >= 2 && c1 != c2) "ok" else "warn"
+    tags$div(class = "mb-2",
+      val_card(st, "Sample preview",
+               sprintf("After filters: %d total  |  %s: %d  ·  %s: %d",
+                       nrow(df), c1, n1, c2, n2)))
+  })
+
+  output$nda_contrast_name_ui <- renderUI({
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    c1   <- input$nda_class1 %||% ""; c2 <- input$nda_class2 %||% ""
+    auto <- if (nchar(c1) && nchar(c2)) paste0(c1, "_vs_", c2) else ""
+    textInput("nda_contrast_name", "Contrast name", value = auto,
+              placeholder = "e.g. Case_vs_Control")
+  })
+
+  output$nda_add_contrast_btn <- renderUI({
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    c1 <- input$nda_class1; c2 <- input$nda_class2
+    nm <- trimws(input$nda_contrast_name %||% "")
+    ok <- !is.null(c1) && !is.null(c2) && c1 != c2 &&
+          nchar(nm) > 0 && !nm %in% names(rv$nda_contrasts)
+    if (ok)
+      actionButton("nda_add_contrast", list(icon("plus-circle"), " Add Contrast"),
+                   class = "btn-success")
+    else
+      tags$button(list(icon("plus-circle"), " Add Contrast"),
+                  class = "btn btn-secondary", disabled = NA)
+  })
+
+  observeEvent(input$nda_add_contrast, {
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_loaded))
+    meta <- rv$nda_sm; attr <- input$nda_attr_col
+    c1   <- input$nda_class1; c2 <- input$nda_class2
+    nm   <- trimws(input$nda_contrast_name %||% "")
+    req(!is.null(meta), !is.null(attr), attr %in% names(meta),
+        !is.null(c1), !is.null(c2), c1 != c2, nchar(nm) > 0)
+    rv$nda_contrasts[[nm]] <- list(
+      name      = nm,
+      attribute = attr,
+      class1    = c1,
+      class2    = c2,
+      filters   = nda_read_filters()
+    )
+  })
+
+  output$nda_contrast_list_ui <- renderUI({
+    cts <- rv$nda_contrasts
+    if (length(cts) == 0)
+      return(tags$p(class = "text-muted small", "No contrasts defined yet."))
+    tagList(lapply(seq_along(cts), function(i) {
+      ct <- cts[[i]]
+      tags$div(class = "border rounded p-2 mb-2 d-flex justify-content-between align-items-start",
+        tags$div(
+          tags$div(class = "fw-semibold small", ct$name),
+          tags$div(class = "text-muted small",
+                   sprintf("%s: %s vs %s", ct$attribute, ct$class1, ct$class2))
+        ),
+        tags$button(class = "btn btn-sm btn-outline-danger py-0 px-1 lh-1",
+          onclick = sprintf(
+            "Shiny.setInputValue('nda_rm_contrast','%s',{priority:'event'})", ct$name),
+          icon("xmark"))
+      )
+    }))
+  })
+
+  observeEvent(input$nda_rm_contrast, {
+    rv$nda_contrasts[[input$nda_rm_contrast]] <- NULL
+  })
+
+  observeEvent(input$nda_save_contrasts, {
+    req(rv$current_workflow == "nda", length(rv$nda_contrasts) > 0)
+    rv$nda_s0_done <- TRUE
+    session$sendCustomMessage("scrollToSection", "nda-s1")
+  })
+
+  # ── Section 1: edgeR ─────────────────────────────────────────────────────────
+
+  output$nda_s1_mask_info_ui <- renderUI({
+    req(isTRUE(rv$nda_s0_done))
+    zs <- rv$nda_zscore; eh <- rv$nda_edger_hits
+    req(!is.null(zs), !is.null(eh))
+    # Align hits to zscore rows
+    shared_r <- intersect(rownames(zs), rownames(eh))
+    n_total  <- length(shared_r)
+    hits_sub <- eh[shared_r, intersect(colnames(zs), colnames(eh)), drop = FALSE]
+    n_hit    <- sum(rowSums(hits_sub) > 0)
+    n_drop   <- n_total - n_hit
+    layout_columns(col_widths = c(4, 4, 4),
+      val_card("ok", "Peptides in zscore", format(n_total, big.mark = ",")),
+      val_card("ok", "With ≥1 edgeR hit",
+               sprintf("%s peptides (%.1f%%)", format(n_hit, big.mark = ","),
+                       100 * n_hit / max(n_total, 1))),
+      val_card("warn", "All-untrusted (will be dropped)",
+               sprintf("%s peptides discarded", format(n_drop, big.mark = ",")))
+    )
+  })
+
+  observeEvent(input$nda_s1_run, {
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_s0_done))
+    req(!is.null(input$nda_s1_contrast),
+        input$nda_s1_contrast %in% names(rv$nda_contrasts))
+
+    rv$nda_s1_res <- withProgress(message = "Running edgeR analysis…", {
+      tryCatch({
+        ct      <- rv$nda_contrasts[[input$nda_s1_contrast]]
+        zs      <- rv$nda_zscore
+        eh      <- rv$nda_edger_hits
+        sm      <- rv$nda_sm
+        pept_m  <- rv$nda_pept_m
+
+        # Apply edgeR mask: keep peptides with ≥1 hit, zero-replace untrusted cells
+        shared_r <- intersect(rownames(zs), rownames(eh))
+        shared_c <- intersect(colnames(zs), colnames(eh))
+        hits_sub <- eh[shared_r, shared_c, drop = FALSE]
+        keep_r   <- shared_r[rowSums(hits_sub) > 0]
+        if (length(keep_r) == 0) stop("No peptides with edgeR hits found.")
+        zs_m  <- zs[keep_r, shared_c, drop = FALSE]
+        eh_m  <- hits_sub[keep_r, , drop = FALSE]
+        zs_m  <- ifelse(eh_m, zs_m, 0)
+
+        setProgress(0.2, detail = "Running DA analysis…")
+        res <- .run_da_analysis(
+          ct          = ct,
+          zscore      = zs_m,
+          pept_m      = pept_m,
+          sm          = sm,
+          mask_choice = "none",
+          bb          = FALSE,
+          level       = "peptide",
+          z_thres     = 3,
+          fpval       = input$nda_s1_fpval   %||% 0.05,
+          wilcox_pval = input$nda_s1_fpval   %||% 0.05,
+          fdelta      = input$nda_s1_fdelta   %||% 1,
+          n_pca       = as.integer(input$nda_s1_n_pca %||% 1000L),
+          shape_col   = input$nda_s1_shape_col %||% ct$attribute,
+          color_col   = input$nda_s1_color_col,
+          annot_col   = input$nda_s1_annot_col %||%
+                        detect_col_name(names(pept_m), c("Species","Organism","species","organism")),
+          pval_mask   = NULL,
+          padj_mask   = NULL,
+          progress_fn = function(v, d) setProgress(0.2 + v * 0.8, detail = d)
+        )
+        res$edger_logfc_mat <- rv$nda_logfc
+        res
+      }, error = function(e) list(ok = FALSE, error = conditionMessage(e)))
+    })
+
+    if (isTRUE(rv$nda_s1_res$ok)) {
+      rv$nda_s1_done <- TRUE
+      session$sendCustomMessage("scrollToSection", "nda-s1")
+    }
+  })
+
+  output$nda_s1_results_ui <- renderUI({
+    if (is.null(rv$nda_s1_res))
+      return(tags$div(class = "step-placeholder mt-4",
+                      icon("chart-column", class = "fa"),
+                      tags$h5("Configure and click Run"),
+                      tags$p("Select a contrast and click Run to generate plots.")))
+    res <- rv$nda_s1_res
+    if (!isTRUE(res$ok)) return(.err_alert(res$error, "mt-2"))
+
+    n_up   <- sum(res$wilcox_tbl$DE == "UP",   na.rm = TRUE)
+    n_down <- sum(res$wilcox_tbl$DE == "DOWN",  na.rm = TRUE)
+    n_ns   <- nrow(res$wilcox_tbl) - n_up - n_down
+    ct     <- res$contrast
+    dl_btn <- function(id)
+      div(class = "text-end mt-1",
+          downloadButton(id, label = NULL, class = "btn-sm btn-outline-secondary"))
+
+    tagList(
+      layout_columns(col_widths = c(4, 4, 4),
+        val_card("ok", "Contrast",
+                 sprintf("%s (n=%d)  vs  %s (n=%d)",
+                         ct$class1, res$n_class1, ct$class2, res$n_class2)),
+        val_card(if (n_up + n_down > 0) "ok" else "warn", "Wilcoxon DE",
+                 sprintf("UP: %d  ·  DOWN: %d  ·  NS: %d", n_up, n_down, n_ns)),
+        val_card("ok", "Peptides analysed",
+                 format(nrow(res$wilcox_tbl), big.mark = ","))
+      ),
+      tags$hr(class = "my-3"),
+      navset_tab(
+        nav_panel("PCA + Boxplot",
+          tags$div(
+            class = "d-flex justify-content-end align-items-center mt-2 mb-1",
+            actionButton("nda_s1_expand_pca",
+                         if (isTRUE(rv$nda_s1_exp_pca))
+                           tagList(icon("compress"), " Collapse")
+                         else tagList(icon("expand"), " Expand"),
+                         class = "btn-sm btn-outline-secondary")
+          ),
+          tags$div(
+            style = paste0("height: ",
+                           if (isTRUE(rv$nda_s1_exp_pca)) "680px" else "440px", ";",
+                           "transition: height 0.25s ease;"),
+            plotOutput("nda_s1_pca_boxplot", height = "100%")
+          ),
+          dl_btn("nda_dl_pca_boxplot")
+        ),
+        nav_panel("Volcano",
+          tags$div(
+            class = "d-flex justify-content-end align-items-center mt-2 mb-1",
+            actionButton("nda_s1_expand_vol",
+                         if (isTRUE(rv$nda_s1_exp_vol))
+                           tagList(icon("compress"), " Collapse")
+                         else tagList(icon("expand"), " Expand"),
+                         class = "btn-sm btn-outline-secondary")
+          ),
+          tags$div(
+            style = paste0("height: ",
+                           if (isTRUE(rv$nda_s1_exp_vol)) "820px" else "520px", ";",
+                           "transition: height 0.25s ease;"),
+            plotOutput("nda_s1_volcano", height = "100%")
+          ),
+          dl_btn("nda_dl_volcano")
+        ),
+        nav_panel("Reactivity",
+          dl_btn("nda_dl_scatter_ratio"),
+          layout_columns(col_widths = c(6, 6),
+            tags$div(style = "height: 620px;",
+              plotOutput("nda_s1_scatter_ratio", width = "100%", height = "100%")),
+            tags$div(style = "height: 620px;",
+              plotlyOutput("nda_s1_scatter_ratio_bar", width = "100%", height = "100%"))
+          )
+        )
+      )
+    )
+  })
+
+  observeEvent(input$nda_s1_expand_pca, rv$nda_s1_exp_pca <- !isTRUE(rv$nda_s1_exp_pca))
+  observeEvent(input$nda_s1_expand_vol, rv$nda_s1_exp_vol <- !isTRUE(rv$nda_s1_exp_vol))
+
+  output$nda_s1_pca_boxplot <- renderPlot({
+    res <- rv$nda_s1_res; req(isTRUE(res$ok))
+    h   <- session$clientData$output_nda_s1_pca_boxplot_height
+    req(is.numeric(h) && h > 50)
+    tryCatch(.draw_pca_boxplot_grid(res), error = function(e) .grid_err(conditionMessage(e)))
+  }, res = 130)
+
+  output$nda_s1_volcano <- renderPlot({
+    res <- rv$nda_s1_res; req(isTRUE(res$ok))
+    h   <- session$clientData$output_nda_s1_volcano_height
+    req(is.numeric(h) && h > 50)
+    lfc_mat <- rv$nda_logfc
+    tryCatch({
+      if (!is.null(lfc_mat))
+        .draw_beer_volcano_section(
+          lfc_mat, rv$nda_sm, res,
+          pept_meta = rv$nda_pept_m,
+          annot_col = input$nda_s1_beer_annot_col %||% "",
+          fpval     = res$fpval  %||% 0.05,
+          fdelta    = res$fdelta %||% 1
+        )
+      else
+        print(.make_volcano_gg(res))
+    }, error = function(e) .grid_err(conditionMessage(e)))
+  }, res = 130)
+
+  nda_s1_sr_prep <- reactive({
+    res <- rv$nda_s1_res; req(isTRUE(res$ok))
+    .prep_scatter_ratio(
+      res, rv$nda_pept_m,
+      sr_z_thres   = input$nda_s1_sr_z_thres   %||% res$z_thres %||% 3,
+      sr_color_col = input$nda_s1_annot_col     %||% "",
+      sr_top_pct   = input$nda_s1_sr_top_pct    %||% 5,
+      max_cats     = as.integer(input$nda_s1_sr_max_cats %||% 20L)
+    )
+  })
+
+  output$nda_s1_scatter_ratio <- renderPlot({
+    print(.make_scatter_ratio_scatter_gg(nda_s1_sr_prep()))
+  }, res = 72)
+
+  output$nda_s1_scatter_ratio_bar <- renderPlotly({
+    p_bar <- .make_scatter_ratio_bar_gg(nda_s1_sr_prep())
+    req(!is.null(p_bar))
+    plotly::ggplotly(p_bar, tooltip = "text") %>% plotly::layout(showlegend = FALSE)
+  })
+
+  output$nda_dl_pca_boxplot <- downloadHandler(
+    filename = function() paste0("nda_pca_boxplot_", Sys.Date(), ".png"),
+    content  = function(file) {
+      res <- isolate(rv$nda_s1_res); req(isTRUE(res$ok))
+      png(file, width = 12, height = 6, units = "in", res = 180)
+      .draw_pca_boxplot_grid(res)
+      dev.off()
+    }
+  )
+
+  output$nda_dl_volcano <- downloadHandler(
+    filename = function() paste0("nda_volcano_", Sys.Date(), ".png"),
+    content  = function(file) {
+      res     <- isolate(rv$nda_s1_res); req(isTRUE(res$ok))
+      lfc_mat <- isolate(rv$nda_logfc)
+      png(file, width = 10, height = 7, units = "in", res = 180)
+      if (!is.null(lfc_mat))
+        .draw_beer_volcano_section(
+          lfc_mat, isolate(rv$nda_sm), res,
+          pept_meta = isolate(rv$nda_pept_m),
+          annot_col = isolate(input$nda_s1_beer_annot_col) %||% "",
+          fpval     = res$fpval  %||% 0.05,
+          fdelta    = res$fdelta %||% 1
+        )
+      else
+        print(.make_volcano_gg(res))
+      dev.off()
+    }
+  )
+
+  output$nda_dl_scatter_ratio <- downloadHandler(
+    filename = function() paste0("nda_reactivity_", Sys.Date(), ".png"),
+    content  = function(file) {
+      prep <- isolate(nda_s1_sr_prep())
+      p    <- .make_scatter_ratio_scatter_gg(prep)
+      ggsave(file, p, width = 8, height = 7, dpi = 180)
+    }
+  )
+
+  # ── Section 3: Time-series ───────────────────────────────────────────────────
+
+  # Helper: return the masked zscore for the selected mask
+  .nda_s3_get_zscore <- function() {
+    zs   <- rv$nda_zscore
+    mask_choice <- input$nda_s3_mask %||% "edger"
+    hits <- if (mask_choice == "beer") rv$nda_beer_hits else rv$nda_edger_hits
+    if (is.null(hits)) return(zs)
+    shared_r <- intersect(rownames(zs), rownames(hits))
+    shared_c <- intersect(colnames(zs), colnames(hits))
+    hits_sub <- hits[shared_r, shared_c, drop = FALSE]
+    keep_r   <- shared_r[rowSums(hits_sub) > 0]
+    if (length(keep_r) == 0) return(zs[character(0), , drop = FALSE])
+    zs_m <- zs[keep_r, shared_c, drop = FALSE]
+    ifelse(hits_sub[keep_r, , drop = FALSE], zs_m, 0)
+  }
+
+  output$nda_s3_pept_matches_ui <- renderUI({
+    req(rv$current_workflow == "nda", !is.null(rv$nda_pept_m))
+    col     <- input$nda_s3_pept_attr
+    pattern <- trimws(input$nda_s3_pattern %||% "")
+    pept_m  <- rv$nda_pept_m
+    if (is.null(col) || !col %in% names(pept_m)) return(NULL)
+    all_cats <- sort(unique(na.omit(as.character(pept_m[[col]]))))
+    if (nchar(pattern) == 0)
+      return(tags$div(class = "small text-muted mt-1",
+        sprintf("%d categories available — type a regex to filter", length(all_cats))))
+    matched <- tryCatch(
+      all_cats[grepl(pattern, all_cats, ignore.case = TRUE, perl = TRUE)],
+      error = function(e)
+        return(tags$div(class = "small text-danger mt-1",
+               icon("triangle-exclamation"), " Invalid regex: ", conditionMessage(e)))
+    )
+    if (!is.character(matched)) return(matched)
+    if (length(matched) == 0)
+      return(tags$div(class = "small text-warning mt-1",
+             icon("triangle-exclamation"), " No categories match."))
+    MAX_SHOW <- 40L; shown <- head(matched, MAX_SHOW)
+    tagList(
+      tags$div(class = "small text-muted mt-1 mb-1",
+        sprintf("%d categor%s matched:",
+                length(matched), if (length(matched) == 1L) "y" else "ies")),
+      tags$div(class = "d-flex flex-wrap gap-1",
+        lapply(shown, function(cat)
+          tags$span(class = "badge bg-secondary", style = "font-size: 0.7em;", cat)),
+        if (length(matched) > MAX_SHOW)
+          tags$span(class = "badge bg-light text-dark border",
+                    style = "font-size: 0.7em;",
+                    sprintf("+ %d more", length(matched) - MAX_SHOW))
+      )
+    )
+  })
+
+  output$nda_s3_sample_filter_ui <- renderUI({
+    req(rv$current_workflow == "nda")
+    sm  <- rv$nda_sm; col <- input$nda_s3_samp_attr
+    if (is.null(col) || !nchar(col) || is.null(sm) || !col %in% names(sm))
+      return(tags$p(class = "text-muted small mb-0 mt-2",
+                    "Select an attribute above to add a sample filter."))
+    vals <- sm[[col]]
+    if (.s5_is_numeric_col(vals)) {
+      nums <- suppressWarnings(as.numeric(as.character(vals)))
+      mn   <- min(nums, na.rm = TRUE); mx <- max(nums, na.rm = TRUE)
+      layout_columns(col_widths = c(6, 6),
+        numericInput("nda_s3_samp_min", "Min (≥)", value = mn, step = 1),
+        numericInput("nda_s3_samp_max", "Max (≤)", value = mx, step = 1))
+    } else {
+      uv <- sort(unique(as.character(na.omit(vals))))
+      selectizeInput("nda_s3_samp_cats", "Include categories",
+                     choices = uv, selected = uv, multiple = TRUE,
+                     options = list(placeholder = "all included…"))
+    }
+  })
+
+  output$nda_s3_timepoint_ui <- renderUI({
+    req(rv$current_workflow == "nda")
+    sm <- rv$nda_sm; col <- input$nda_s3_time_attr
+    if (is.null(col) || is.null(sm) || !col %in% names(sm)) return(NULL)
+    vals <- sm[[col]]
+    if (.s5_is_numeric_col(vals)) {
+      tagList(
+        tags$p(class = "small text-muted mb-2",
+               "Define intervals to create named timepoint categories, ordered top to bottom."),
+        uiOutput("nda_s3_interval_rows_ui"),
+        actionButton("nda_s3_add_interval", list(icon("plus"), " Add interval"),
+                     class = "btn-sm btn-outline-secondary mt-1")
+      )
+    } else {
+      uv <- sort(unique(as.character(na.omit(vals))))
+      MAX_CAT <- 30L
+      if (length(uv) > MAX_CAT)
+        return(div(class = "alert alert-warning small py-1 mb-0",
+                   sprintf("Too many unique values (%d > %d). Consider a numeric column.",
+                           length(uv), MAX_CAT)))
+      tagList(
+        tags$div(class = "row small fw-semibold text-muted mb-1",
+          tags$div(class = "col-1"),
+          tags$div(class = "col-4", "Category value"),
+          tags$div(class = "col-4", "Timepoint label"),
+          tags$div(class = "col-3", "Order")
+        ),
+        tagList(lapply(seq_along(uv), function(i) {
+          cat_val <- uv[i]
+          tags$div(class = "row align-items-center mb-1",
+            tags$div(class = "col-1",
+              checkboxInput(paste0("nda_s3_tp_inc_", i), label = NULL, value = TRUE)),
+            tags$div(class = "col-4 small fw-semibold", cat_val),
+            tags$div(class = "col-4",
+              textInput(paste0("nda_s3_tp_label_", i), label = NULL, value = cat_val,
+                        placeholder = "Timepoint label")),
+            tags$div(class = "col-3",
+              numericInput(paste0("nda_s3_tp_order_", i), label = NULL,
+                           value = i, min = 1, step = 1))
+          )
+        }))
+      )
+    }
+  })
+
+  output$nda_s3_interval_rows_ui <- renderUI({
+    req(rv$current_workflow == "nda")
+    ids <- rv$nda_s3_interval_ids
+    if (length(ids) == 0)
+      return(tags$p(class = "text-muted small mb-1",
+                    "No intervals defined — click Add interval."))
+    tagList(lapply(ids, function(iid) {
+      tags$div(class = "border rounded p-2 mb-1",
+        layout_columns(col_widths = c(3, 3, 4, 2),
+          numericInput(paste0("nda_s3_iv_min_", iid), "Min (≥)",
+                       value = input[[paste0("nda_s3_iv_min_", iid)]] %||% 0, step = 1),
+          numericInput(paste0("nda_s3_iv_max_", iid), "Max (<)",
+                       value = input[[paste0("nda_s3_iv_max_", iid)]] %||% NA, step = 1),
+          textInput(paste0("nda_s3_iv_label_", iid), "Label",
+                    value = input[[paste0("nda_s3_iv_label_", iid)]] %||%
+                              sprintf("Category %s", iid)),
+          div(class = "d-flex align-items-end pb-1",
+              tags$button(
+                class = "btn btn-sm btn-outline-danger py-0 px-1 lh-1",
+                onclick = sprintf(
+                  "Shiny.setInputValue('nda_s3_rm_interval','%s',{priority:'event'})", iid),
+                icon("xmark")))
+        )
+      )
+    }))
+  })
+
+  observeEvent(input$nda_s3_add_interval, {
+    req(rv$current_workflow == "nda")
+    id <- as.character(rv$nda_s3_interval_next)
+    rv$nda_s3_interval_ids  <- c(rv$nda_s3_interval_ids, id)
+    rv$nda_s3_interval_next <- rv$nda_s3_interval_next + 1L
+  })
+
+  observeEvent(input$nda_s3_rm_interval, {
+    rv$nda_s3_interval_ids <- setdiff(rv$nda_s3_interval_ids, input$nda_s3_rm_interval)
+  })
+
+  output$nda_s3_cat_avail_ui <- renderUI({
+    req(rv$current_workflow == "nda", !is.null(rv$nda_pept_m),
+        isTRUE(input$nda_s3_cat_agg_enabled))
+    col    <- input$nda_s3_cat_agg_col; pept_m <- rv$nda_pept_m
+    if (is.null(col) || !col %in% names(pept_m)) return(NULL)
+    sub_m <- .s5_cat_subset_pept_m(pept_m, input$nda_s3_pept_attr, input$nda_s3_pattern)
+    cats  <- sort(unique(na.omit(as.character(sub_m[[col]]))))
+    if (length(cats) == 0)
+      return(tags$p(class = "text-muted small mb-0", "No categories found."))
+    MAX_SHOW <- 30L; shown <- head(cats, MAX_SHOW)
+    tagList(
+      tags$div(class = "small text-muted mb-1",
+        sprintf("%d categor%s available:", length(cats),
+                if (length(cats) == 1L) "y" else "ies")),
+      tags$div(class = "d-flex flex-wrap gap-1",
+        lapply(shown, function(cat)
+          tags$span(class = "badge bg-secondary", style = "font-size: 0.7em;", cat)),
+        if (length(cats) > MAX_SHOW)
+          tags$span(class = "badge bg-light text-dark border",
+                    style = "font-size: 0.7em;",
+                    sprintf("+ %d more", length(cats) - MAX_SHOW))
+      )
+    )
+  })
+
+  output$nda_s3_cat_label_preview_ui <- renderUI({
+    req(rv$current_workflow == "nda", !is.null(rv$nda_pept_m),
+        isTRUE(input$nda_s3_cat_agg_enabled))
+    col    <- input$nda_s3_cat_agg_col
+    regex  <- trimws(input$nda_s3_cat_label_regex  %||% "")
+    regex2 <- trimws(input$nda_s3_cat_label_regex2 %||% "")
+    pept_m <- rv$nda_pept_m
+    if (is.null(col) || !col %in% names(pept_m) ||
+        (!nchar(regex) && !nchar(regex2))) return(NULL)
+    sub_m <- .s5_cat_subset_pept_m(pept_m, input$nda_s3_pept_attr, input$nda_s3_pattern)
+    cats  <- sort(unique(na.omit(as.character(sub_m[[col]]))))
+    if (length(cats) == 0) return(NULL)
+    short <- .s5_shorten_labels(cats, c(regex, regex2))
+    MAX_SHOW <- 6L
+    tagList(
+      tags$div(class = "small fw-semibold text-muted mb-1", "Preview:"),
+      tagList(lapply(seq_len(min(MAX_SHOW, length(cats))), function(i) {
+        tags$div(class = "small",
+          tags$span(class = "text-muted",  cats[i]),
+          tags$span(class = "text-primary mx-1", "→"),
+          tags$span(class = "fw-semibold", short[i]))
+      }))
+    )
+  })
+
+  observeEvent(input$nda_s3_run, {
+    req(rv$current_workflow == "nda", isTRUE(rv$nda_s1_done))
+    pept_m          <- rv$nda_pept_m
+    sm              <- rv$nda_sm
+    zscore          <- .nda_s3_get_zscore()
+    pept_attr       <- input$nda_s3_pept_attr
+    pattern         <- trimws(input$nda_s3_pattern %||% "")
+    samp_attr       <- input$nda_s3_samp_attr
+    ptid_col        <- input$nda_s3_ptid_col
+    time_attr       <- input$nda_s3_time_attr
+    agg_method      <- input$nda_s3_agg_method %||% "mean"
+    cat_agg_enabled <- isTRUE(input$nda_s3_cat_agg_enabled)
+    cat_agg_col     <- input$nda_s3_cat_agg_col
+    req(!is.null(pept_m), !is.null(sm), nchar(pattern) > 0, !is.null(time_attr))
+
+    tryCatch({
+      cats_vals <- as.character(pept_m[[pept_attr]])
+      feat_ids  <- rownames(pept_m)[
+        !is.na(cats_vals) &
+        grepl(pattern, cats_vals, ignore.case = TRUE, perl = TRUE)]
+      feat_ids <- intersect(feat_ids, rownames(zscore))
+      if (length(feat_ids) == 0)
+        stop(sprintf("No peptides match pattern '%s' in '%s'.", pattern, pept_attr))
+
+      sm_sub <- sm
+      if (!is.null(samp_attr) && nchar(samp_attr) > 0 && samp_attr %in% names(sm)) {
+        col_vals <- sm[[samp_attr]]
+        if (.s5_is_numeric_col(col_vals)) {
+          nums <- suppressWarnings(as.numeric(as.character(col_vals)))
+          mn <- input$nda_s3_samp_min; mx <- input$nda_s3_samp_max
+          if (!is.null(mn) && !is.null(mx))
+            sm_sub <- sm[!is.na(nums) & nums >= mn & nums <= mx, , drop = FALSE]
+        } else {
+          cats <- input$nda_s3_samp_cats
+          if (!is.null(cats) && length(cats) > 0)
+            sm_sub <- sm[as.character(sm[[samp_attr]]) %in% cats, , drop = FALSE]
+        }
+      }
+      if (nrow(sm_sub) == 0) stop("No samples remain after sample filtering.")
+
+      time_col_vals <- sm_sub[[time_attr]]
+      uv_full       <- sort(unique(as.character(na.omit(sm[[time_attr]]))))
+
+      if (.s5_is_numeric_col(time_col_vals)) {
+        ids <- rv$nda_s3_interval_ids
+        if (length(ids) == 0) stop("No timepoint intervals defined.")
+        intervals <- lapply(ids, function(iid) {
+          mn_v <- input[[paste0("nda_s3_iv_min_", iid)]]
+          mx_v <- input[[paste0("nda_s3_iv_max_", iid)]]
+          lbl  <- trimws(input[[paste0("nda_s3_iv_label_", iid)]] %||% paste0("t", iid))
+          list(min = if (!is.null(mn_v)) mn_v else -Inf,
+               max = if (!is.null(mx_v) && is.finite(mx_v)) mx_v else Inf,
+               label = lbl)
+        })
+        nums_sub   <- suppressWarnings(as.numeric(as.character(time_col_vals)))
+        labels_vec <- rep(NA_character_, nrow(sm_sub))
+        for (j in seq_along(intervals)) {
+          iv   <- intervals[[j]]
+          mn_j <- if (is.finite(iv$min)) iv$min else -Inf
+          mx_j <- if (is.finite(iv$max)) iv$max else  Inf
+          labels_vec[!is.na(nums_sub) & nums_sub >= mn_j & nums_sub < mx_j] <- iv$label
+        }
+        tp_order <- setNames(seq_along(intervals),
+                             vapply(intervals, `[[`, character(1), "label"))
+        tp_order <- tp_order[!duplicated(names(tp_order))]
+      } else {
+        included <- list()
+        for (i in seq_along(uv_full)) {
+          if (!isTRUE(input[[paste0("nda_s3_tp_inc_", i)]])) next
+          lbl <- trimws(input[[paste0("nda_s3_tp_label_", i)]] %||% uv_full[i])
+          ord <- input[[paste0("nda_s3_tp_order_", i)]] %||% i
+          included[[uv_full[i]]] <- list(label = lbl, order = as.numeric(ord))
+        }
+        if (length(included) == 0) stop("No categories selected for timepoint assignment.")
+        samp_vals  <- as.character(sm_sub[[time_attr]])
+        labels_vec <- vapply(samp_vals, function(v)
+          if (v %in% names(included)) included[[v]]$label else NA_character_,
+          character(1))
+        tp_order <- setNames(
+          vapply(names(included), function(v) included[[v]]$order, numeric(1)),
+          vapply(names(included), function(v) included[[v]]$label, character(1))
+        )
+        tp_order <- tp_order[!duplicated(names(tp_order))]
+      }
+
+      names(labels_vec) <- rownames(sm_sub)
+      valid_ids <- intersect(names(labels_vec)[!is.na(labels_vec)], colnames(zscore))
+      if (length(valid_ids) == 0)
+        stop("No samples have assigned timepoints. Check your interval/category settings.")
+
+      feat_mat  <- zscore[feat_ids, valid_ids, drop = FALSE]
+      tp_labels <- labels_vec[valid_ids]
+
+      all_lbls   <- unique(tp_labels[!is.na(tp_labels)])
+      order_vals <- tp_order[all_lbls]; order_vals[is.na(order_vals)] <- Inf
+      sorted_lbls <- all_lbls[order(order_vals)]
+
+      .agg_vec <- function(z_vec, method) {
+        z_vec <- z_vec[is.finite(z_vec)]
+        if (length(z_vec) == 0) return(NA_real_)
+        switch(method, mean = mean(z_vec), sum = sum(z_vec),
+               stouffer = sum(z_vec) / sqrt(length(z_vec)))
+      }
+
+      per_samp_agg <- switch(agg_method,
+        mean     = colMeans(feat_mat, na.rm = TRUE),
+        sum      = colSums(feat_mat,  na.rm = TRUE),
+        stouffer = { n <- colSums(!is.na(feat_mat)); s <- colSums(feat_mat, na.rm = TRUE)
+                     ifelse(n > 0, s / sqrt(n), NA_real_) }
+      )
+      use_ptid <- !is.null(ptid_col) && nchar(ptid_col) > 0 && ptid_col %in% names(sm_sub)
+      raw_pt_df <- data.frame(
+        ptid      = if (use_ptid) as.character(sm_sub[valid_ids, ptid_col]) else valid_ids,
+        aggregate = as.numeric(per_samp_agg),
+        timepoint = factor(tp_labels, levels = sorted_lbls),
+        stringsAsFactors = FALSE)
+      pt_agg_df <- aggregate(aggregate ~ ptid + timepoint, data = raw_pt_df,
+                             FUN = function(x) mean(x, na.rm = TRUE))
+      pt_agg_df$timepoint <- factor(pt_agg_df$timepoint, levels = sorted_lbls)
+
+      agg_line_df <- do.call(rbind, lapply(sorted_lbls, function(lbl) {
+        sub <- pt_agg_df[as.character(pt_agg_df$timepoint) == lbl, "aggregate"]
+        data.frame(timepoint = lbl, aggregate = .agg_vec(sub, agg_method),
+                   stringsAsFactors = FALSE)
+      }))
+      agg_line_df$timepoint <- factor(agg_line_df$timepoint, levels = sorted_lbls)
+
+      cat_agg_df <- NULL; cat_n_pept <- integer(0)
+      if (cat_agg_enabled && !is.null(cat_agg_col) && cat_agg_col %in% names(pept_m)) {
+        sub_cats    <- as.character(pept_m[[cat_agg_col]][match(feat_ids, rownames(pept_m))])
+        unique_cats <- sort(unique(na.omit(sub_cats)))
+        cat_n_pept  <- setNames(tabulate(match(sub_cats, unique_cats)), unique_cats)
+        if (length(unique_cats) > 0) {
+          cat_agg_df <- do.call(rbind, lapply(unique_cats, function(cat) {
+            cat_idx <- !is.na(sub_cats) & sub_cats == cat
+            if (!any(cat_idx)) return(NULL)
+            cat_mat <- feat_mat[cat_idx, , drop = FALSE]
+            do.call(rbind, lapply(sorted_lbls, function(lbl) {
+              samp_tp <- valid_ids[tp_labels == lbl]
+              z_vec   <- as.vector(cat_mat[, samp_tp, drop = FALSE])
+              data.frame(timepoint = lbl, aggregate = .agg_vec(z_vec, agg_method),
+                         category = cat, stringsAsFactors = FALSE)
+            }))
+          }))
+          if (!is.null(cat_agg_df))
+            cat_agg_df$timepoint <- factor(cat_agg_df$timepoint, levels = sorted_lbls)
+        }
+      }
+
+      full_cat_vals <- if (cat_agg_enabled && !is.null(cat_agg_col) &&
+                           cat_agg_col %in% names(pept_m))
+        sort(unique(na.omit(as.character(pept_m[[cat_agg_col]]))))
+      else character(0)
+
+      rv$nda_s3_res <- list(
+        ok            = TRUE,
+        pt_agg_df     = pt_agg_df,
+        agg_line_df   = agg_line_df,
+        cat_agg_df    = cat_agg_df,
+        cat_agg_col   = if (cat_agg_enabled) cat_agg_col else NULL,
+        full_cat_vals = full_cat_vals,
+        cat_n_pept    = cat_n_pept,
+        sorted_lbls   = sorted_lbls,
+        n_peptides    = length(feat_ids),
+        n_samples     = length(valid_ids),
+        pept_attr     = pept_attr,
+        pattern       = pattern,
+        time_attr     = time_attr,
+        agg_method    = agg_method
+      )
+    }, error = function(e) {
+      rv$nda_s3_res <- list(ok = FALSE, error = conditionMessage(e))
+    })
+  })
+
+  output$nda_s3_results_ui <- renderUI({
+    if (is.null(rv$nda_s3_res))
+      return(tags$div(class = "step-placeholder mt-4",
+        icon("chart-line"), tags$h5("Configure and run Time-series Analysis"),
+        tags$p("Select peptides, samples, and time variable, then click Run.")))
+    res <- rv$nda_s3_res
+    if (!isTRUE(res$ok)) return(.err_alert(res$error, "mt-2"))
+    has_p3 <- !is.null(res$cat_agg_df)
+    tagList(
+      layout_columns(col_widths = c(6, 6),
+        val_card("ok", "Peptides",
+                 sprintf("%s ~ /%s/ | %d peptides", res$pept_attr, res$pattern, res$n_peptides)),
+        val_card("ok", "Samples & timepoints",
+                 sprintf("%d samples across %d timepoint%s: %s",
+                         res$n_samples, length(res$sorted_lbls),
+                         if (length(res$sorted_lbls) == 1L) "" else "s",
+                         paste(res$sorted_lbls, collapse = " → ")))
+      ),
+      div(class = "d-flex justify-content-end mt-2 mb-1",
+          downloadButton("nda_s3_dl_grid", label = NULL,
+                         class = "btn-sm btn-outline-secondary")),
+      tags$div(class = "mt-1",
+        layout_columns(col_widths = c(6, 6),
+          tags$div(style = "height: 420px;", plotOutput("nda_s3_p1_box",  height = "100%")),
+          tags$div(style = "height: 420px;", plotOutput("nda_s3_p2_line", height = "100%"))
+        )
+      ),
+      if (has_p3)
+        tags$div(class = "mt-2",
+          tags$div(style = "height: 380px;", plotOutput("nda_s3_p3_line", height = "100%")))
+    )
+  })
+
+  output$nda_s3_p1_box <- renderPlot({
+    res  <- rv$nda_s3_res; req(isTRUE(res$ok))
+    df   <- res$pt_agg_df[!is.na(res$pt_agg_df$timepoint) &
+                          is.finite(res$pt_agg_df$aggregate), ]
+    lvls <- res$sorted_lbls; pal <- .assign_cat_colors(lvls)
+    y_label <- switch(res$agg_method,
+      mean = "Mean Z-score", sum = "Sum of Z-scores",
+      stouffer = "Stouffer score (sum / √n)")
+    p <- ggplot(df, aes(x = timepoint, y = aggregate)) +
+      geom_boxplot(aes(fill = timepoint), alpha = 0.35, outlier.shape = NA,
+                   width = 0.5, color = "#333333", linewidth = 0.6) +
+      geom_jitter(aes(color = timepoint), width = 0.2, size = 2.5, alpha = 0.75) +
+      scale_fill_manual(values = pal, guide = "none") +
+      scale_color_manual(values = pal, guide = "none") +
+      scale_x_discrete(limits = lvls) +
+      labs(x = res$time_attr, y = y_label,
+           title = sprintf("Plot 1 — Per-patient reactivity\n%s: /%s/",
+                           res$pept_attr, res$pattern),
+           subtitle = sprintf("%d peptides  ·  %d patients", res$n_peptides, nrow(df))) +
+      theme_classic(base_size = 12)
+    print(p)
+  }, res = 130)
+
+  output$nda_s3_p2_line <- renderPlot({
+    res  <- rv$nda_s3_res; req(isTRUE(res$ok))
+    df   <- res$agg_line_df; lvls <- res$sorted_lbls; pal <- .assign_cat_colors(lvls)
+    y_label <- switch(res$agg_method,
+      mean = "Mean Z-score", sum = "Sum of Z-scores",
+      stouffer = "Stouffer score (sum / √n)")
+    p <- ggplot(df, aes(x = timepoint, y = aggregate, group = 1)) +
+      geom_line(color = "#2c7bb6", linewidth = 1) +
+      geom_point(aes(fill = timepoint), shape = 21, size = 4, color = "white", stroke = 1.2) +
+      scale_fill_manual(values = pal, guide = "none") +
+      scale_x_discrete(limits = lvls) +
+      labs(x = res$time_attr, y = y_label,
+           title = "Plot 2 — Aggregate reactivity (all peptides)",
+           subtitle = sprintf("%s across %d peptides  ·  %d samples",
+                              y_label, res$n_peptides, res$n_samples)) +
+      theme_classic(base_size = 12)
+    print(p)
+  }, res = 130)
+
+  output$nda_s3_p3_line <- renderPlot({
+    res   <- rv$nda_s3_res; req(isTRUE(res$ok), !is.null(res$cat_agg_df))
+    df    <- res$cat_agg_df[!is.na(res$cat_agg_df$timepoint), ]
+    lvls  <- res$sorted_lbls
+    regex  <- trimws(input$nda_s3_cat_label_regex  %||% "")
+    regex2 <- trimws(input$nda_s3_cat_label_regex2 %||% "")
+    orig_cats  <- sort(unique(df$category))
+    short_cats <- .s5_shorten_labels(orig_cats, c(regex, regex2))
+    cat_n      <- res$cat_n_pept
+    n_sfx      <- ifelse(orig_cats %in% names(cat_n), sprintf(" (n=%d)", cat_n[orig_cats]), "")
+    labeled_cats <- paste0(short_cats, n_sfx)
+    df$category  <- labeled_cats[match(df$category, orig_cats)]
+    cats <- sort(unique(df$category))
+    full_orig <- res$full_cat_vals
+    pal <- if (length(full_orig) > 0 && length(orig_cats) > 0) {
+      pal_full  <- .assign_cat_colors_distinct(full_orig)
+      pal_sub   <- pal_full[orig_cats]
+      names(pal_sub) <- labeled_cats
+      pal_sub[!duplicated(names(pal_sub))]
+    } else .assign_cat_colors_distinct(cats)
+    y_label <- switch(res$agg_method,
+      mean = "Mean Z-score", sum = "Sum of Z-scores",
+      stouffer = "Stouffer score (sum / √n)")
+    leg_nrow <- max(1L, ceiling(length(cats) / 4L))
+    p <- ggplot(df, aes(x = timepoint, y = aggregate, color = category, group = category)) +
+      geom_line(linewidth = 0.8) +
+      geom_point(size = 3) +
+      scale_color_manual(values = pal, name = res$cat_agg_col) +
+      scale_x_discrete(limits = lvls) +
+      guides(color = guide_legend(nrow = leg_nrow)) +
+      labs(x = res$time_attr, y = y_label,
+           title = sprintf("Plot 3 — Aggregate reactivity by %s", res$cat_agg_col),
+           subtitle = sprintf("%s per subcategory  ·  %d peptides  ·  %d patients",
+                              y_label, res$n_peptides, nrow(res$pt_agg_df))) +
+      theme_classic(base_size = 12) + theme(legend.position = "right")
+    print(p)
+  }, res = 130)
+
+  output$nda_s3_dl_grid <- downloadHandler(
+    filename = function() paste0("nda_timeseries_", format(Sys.time(), "%Y%m%d_%H%M%S"), ".png"),
+    content = function(file) {
+      res <- isolate(rv$nda_s3_res); req(isTRUE(res$ok))
+      lvls <- res$sorted_lbls; pal <- .assign_cat_colors(lvls)
+      y_label <- switch(res$agg_method,
+        mean = "Mean Z-score", sum = "Sum of Z-scores",
+        stouffer = "Stouffer score (sum / √n)")
+      df1 <- res$pt_agg_df[!is.na(res$pt_agg_df$timepoint) & is.finite(res$pt_agg_df$aggregate), ]
+      p1 <- ggplot(df1, aes(x = timepoint, y = aggregate)) +
+        geom_boxplot(aes(fill = timepoint), alpha = 0.35, outlier.shape = NA,
+                     width = 0.5, color = "#333333", linewidth = 0.6) +
+        geom_jitter(aes(color = timepoint), width = 0.2, size = 2.5, alpha = 0.75) +
+        scale_fill_manual(values = pal, guide = "none") +
+        scale_color_manual(values = pal, guide = "none") +
+        scale_x_discrete(limits = lvls) +
+        labs(x = res$time_attr, y = y_label,
+             title = sprintf("Plot 1 — Per-patient reactivity\n%s: /%s/",
+                             res$pept_attr, res$pattern),
+             subtitle = sprintf("%d peptides  ·  %d patients", res$n_peptides, nrow(df1))) +
+        theme_classic(base_size = 12)
+      p2 <- ggplot(res$agg_line_df, aes(x = timepoint, y = aggregate, group = 1)) +
+        geom_line(color = "#2c7bb6", linewidth = 1) +
+        geom_point(aes(fill = timepoint), shape = 21, size = 4, color = "white", stroke = 1.2) +
+        scale_fill_manual(values = pal, guide = "none") +
+        scale_x_discrete(limits = lvls) +
+        labs(x = res$time_attr, y = y_label,
+             title = "Plot 2 — Aggregate reactivity (all peptides)",
+             subtitle = sprintf("%s  ·  %d peptides  ·  %d samples",
+                                y_label, res$n_peptides, res$n_samples)) +
+        theme_classic(base_size = 12)
+      if (!is.null(res$cat_agg_df)) {
+        df3 <- res$cat_agg_df[!is.na(res$cat_agg_df$timepoint), ]
+        r1  <- trimws(isolate(input$nda_s3_cat_label_regex)  %||% "")
+        r2  <- trimws(isolate(input$nda_s3_cat_label_regex2) %||% "")
+        orig_cats3   <- sort(unique(df3$category))
+        labeled_cats3 <- paste0(.s5_shorten_labels(orig_cats3, c(r1, r2)),
+          ifelse(orig_cats3 %in% names(res$cat_n_pept),
+                 sprintf(" (n=%d)", res$cat_n_pept[orig_cats3]), ""))
+        df3$category <- labeled_cats3[match(df3$category, orig_cats3)]
+        cats3 <- sort(unique(df3$category)); full3 <- res$full_cat_vals
+        pal3 <- if (length(full3) > 0 && length(orig_cats3) > 0) {
+          pf3 <- .assign_cat_colors_distinct(full3); ps3 <- pf3[orig_cats3]
+          names(ps3) <- labeled_cats3; ps3[!duplicated(names(ps3))]
+        } else .assign_cat_colors_distinct(cats3)
+        p3 <- ggplot(df3, aes(x = timepoint, y = aggregate, color = category, group = category)) +
+          geom_line(linewidth = 0.8) + geom_point(size = 3) +
+          scale_color_manual(values = pal3, name = res$cat_agg_col) +
+          scale_x_discrete(limits = lvls) +
+          guides(color = guide_legend(nrow = max(1L, ceiling(length(cats3)/4L)))) +
+          labs(x = res$time_attr, y = y_label,
+               title = sprintf("Plot 3 — Aggregate by %s", res$cat_agg_col),
+               subtitle = sprintf("%s per subcategory  ·  %d peptides", y_label, res$n_peptides)) +
+          theme_classic(base_size = 12) + theme(legend.position = "right")
+        top_row <- cowplot::plot_grid(p1, p2, ncol = 2L, labels = c("A", "B"), label_size = 11)
+        full    <- cowplot::plot_grid(top_row, p3, ncol = 1L, rel_heights = c(1, 0.85),
+                                      labels = c("", "C"), label_size = 11)
+        ggsave(file, full, width = 14, height = 12, dpi = 180)
+      } else {
+        full <- cowplot::plot_grid(p1, p2, ncol = 2L, labels = c("A", "B"), label_size = 11)
         ggsave(file, full, width = 14, height = 6, dpi = 180)
       }
     }
